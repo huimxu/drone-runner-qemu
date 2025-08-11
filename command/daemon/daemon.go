@@ -18,6 +18,7 @@ import (
 	"github.com/drone/runner-go/environ/provider"
 	"github.com/drone/runner-go/handler/router"
 	"github.com/drone/runner-go/logger"
+    "github.com/drone/runner-go/pipeline"
 	loghistory "github.com/drone/runner-go/logger/history"
 	"github.com/drone/runner-go/pipeline/reporter/history"
 	"github.com/drone/runner-go/pipeline/reporter/remote"
@@ -79,7 +80,7 @@ func (c *daemonCommand) run(*kingpin.ParseContext) error {
 		),
 	)
 
-	opts := engine.Opts{
+	/*opts := engine.Opts{
 		ImageDir: config.Settings.ImageDir,
 		TempDir: config.Settings.TempDir,
 	}
@@ -101,7 +102,7 @@ func (c *daemonCommand) run(*kingpin.ParseContext) error {
 			logrus.Debugln("successfully pinged qemu")
 			break
 		}
-	}
+	}*/
 
 	remote := remote.New(cli)
 	tracer := history.New(remote)
@@ -142,12 +143,24 @@ func (c *daemonCommand) run(*kingpin.ParseContext) error {
 				),
 			),
 		},
-		Exec: runtime.NewExecer(
-			tracer,
-			remote,
-			engine,
-			config.Runner.Procs,
-		).Exec,
+        Exec: func(ctx context.Context, spec runtime.Spec, state *pipeline.State) error {
+            opts := engine.Opts{
+                ImageDir: config.Settings.ImageDir,
+                TempDir: config.Settings.TempDir,
+            }
+            newEngine, err := engine.New(opts)
+            if err != nil {
+                logrus.WithError(err).
+                    Fatalln("cannot load the engine")
+            }
+            execer := runtime.NewExecer(
+                tracer,
+                remote,
+                newEngine,
+                config.Runner.Procs,
+            )
+        return execer.Exec(ctx, spec, state)
+        },
 	}
 
 	poller := &poller.Poller{

@@ -240,6 +240,47 @@ func (e *Engine) uploadFiles(ctx context.Context, files []*File) error {
 	return nil
 }
 
+func (e *Engine) checkVmStart(ctx context.Context) error {
+    // Try to connect via SSH until it succeeds
+    bootChannel := make(chan bool)
+    start := time.Now()
+    go func() {
+        for time.Since(start) <= BOOT_MAX_DELAY {
+            // Wait for Qemu to exit or 5 seconds
+            select {
+            case _, running := <- e.QemuProcessExitChan:
+                if !running {
+                    return
+                }
+            case _ = <- time.After(5 * time.Second):
+            }
+
+            err := e.ssh(ctx, "true")
+            if err == nil {
+                bootChannel <- true
+                return
+            }
+            logrus.Infof("connection failing: %v", err)
+        }
+        bootChannel <- false
+    }()
+
+    select {
+    case <-e.QemuProcessExitChan:
+        return fmt.Errorf("qemu process died")
+    case booted := <- bootChannel:
+        if booted {
+            logrus.WithFields(logrus.Fields{
+                "duration": time.Since(start),
+            }).Info("machine has started")
+        } else {
+            return errors.New("machine did not come online")
+        }
+    }
+
+    return nil
+}
+
 // Setup the pipeline environment.
 func (e *Engine) Setup(ctx context.Context, specv runtime.Spec) error {
 	spec := specv.(*Spec)
@@ -296,49 +337,6 @@ func (e *Engine) Setup(ctx context.Context, specv runtime.Spec) error {
 		close(e.QemuProcessExitChan)
 	}()
 
-	// Try to connect via SSH until it succeeds
-	bootChannel := make(chan bool)
-	start := time.Now()
-	go func() {
-		for time.Since(start) <= BOOT_MAX_DELAY {
-			// Wait for Qemu to exit or 5 seconds
-			select {
-			case _, running := <- e.QemuProcessExitChan:
-				if !running {
-					return
-				}
-			case _ = <- time.After(5 * time.Second):
-			}
-
-			err := e.ssh(ctx, "true")
-			if err == nil {
-				bootChannel <- true
-				return
-			}
-			logrus.Infof("connection failing: %v", err)
-		}
-		bootChannel <- false
-	}()
-
-	select {
-	case <-e.QemuProcessExitChan:
-		return fmt.Errorf("qemu process died")
-	case booted := <- bootChannel:
-		if booted {
-			logrus.WithFields(logrus.Fields{
-				"duration": time.Since(start),
-			}).Info("machine has started")
-		} else {
-			return errors.New("machine did not come online")
-		}
-	}
-
-	// Upload files
-	err = e.uploadFiles(ctx, spec.Files)
-	if err != nil {
-		return err
-	}
-
 	return nil
 }
 
@@ -363,8 +361,16 @@ func (e *Engine) Run(ctx context.Context, specv runtime.Spec, stepv runtime.Step
 	// spec := specv.(*Spec)
 	step := stepv.(*Step)
 
+    var err error
+
+    // Try to connect via SSH until it succeeds
+    err = e.checkVmStart(ctx)
+    if err != nil {
+        return nil, err
+    }
+
 	// Upload files
-	err := e.uploadFiles(ctx, step.Files)
+	err = e.uploadFiles(ctx, step.Files)
 	if err != nil {
 		return nil, err
 	}
